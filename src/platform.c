@@ -8,6 +8,7 @@
 
 #include "ui.h"   /* the settings line shares the rail's weight and palette */
 #include "platform_dev.h"
+#include "shaderlist.h"
 #include "config.h"   /* CFG_MAX_SYSTEMS: one hotkey row per shelf */
 
 #include <ctype.h>
@@ -1569,6 +1570,10 @@ static volatile int d_got_running;
 /* True once Diatom has said RUNNING for the game last sent; any thread. */
 bool plat_resident_running(void) { return d_got_running != 0; }
 
+static bool d_shader_refused;
+
+bool plat_resident_shader_refused(void) { return d_shader_refused; }
+
 /* Asks Diatom to put its SRAM on the card and says when it has. The pause no
  * longer waits for that write (plorpos-2wl.12), so what needs it done - a
  * sleep, which may never wake - asks here, with the screen already dark.
@@ -1610,6 +1615,7 @@ bool plat_resident_send(const plat_game *g)
 	 * diatom_wait, because the launcher re-enters that after every in-game
 	 * menu and the answer must survive those. */
 	d_got_running = 0;
+	d_shader_refused = false;
 
 	{
 		char *l;
@@ -2244,7 +2250,7 @@ void plat_draw_paused(SDL_Renderer *r, SDL_Texture *bg)
 /* Only safe while Diatom is paused, which is the only place it is called from:
  * a game that is running can send EXIT, and this would eat it. Paused, the only
  * traffic is what our own SETDISPLAY provoked. */
-bool plat_resident_sync_rect(int timeout_ms)
+bool plat_resident_sync_rect(const char *fields, int timeout_ms)
 {
 	unsigned t0 = SDL_GetTicks();
 	char *l;
@@ -2254,10 +2260,17 @@ bool plat_resident_sync_rect(int timeout_ms)
 		int left = timeout_ms - (int)(SDL_GetTicks() - t0);
 
 		if (left <= 0 || !(l = dline(left))) break;
-		if (strncmp(l, "DISPLAY\t", 8) == 0) { d_note_display(l); return true; }
+		/* A DISPLAY with another shader answers an earlier SETDISPLAY whose
+		 * own wait gave up, and says nothing about this one. */
+		if (strncmp(l, "DISPLAY\t", 8) == 0) d_note_display(l);
+		switch (sl_answer_of(fields, l)) {
+		case SL_ANSWER_DRAWN: return true;
 		/* Refused: no DISPLAY is coming (a shader diatom could not build,
 		 * plorpos-gkd.72.4), so do not wait the timeout out for one. */
-		if (strncmp(l, "ERROR\t", 6) == 0) { fprintf(stderr, "resident: %s\n", l); return false; }
+		case SL_ANSWER_REFUSED:
+		case SL_ANSWER_FAILED: fprintf(stderr, "resident: %s\n", l); return false;
+		case SL_ANSWER_NONE: break;
+		}
 		if (strncmp(l, "LEVEL\t", 6) == 0) d_note_level(l);
 		else if (strncmp(l, "AUDIO\t", 6) == 0) d_note_audio(l);
 	}
@@ -2542,7 +2555,8 @@ static int diatom_wait(void)
 				 * before RUN, and Diatom keeps the None sent ahead of it and
 				 * starts the game. */
 				if (!d_got_running) {
-					if (strncmp(l, "ERROR\tcode=bad_shader\t", 22) != 0) return RES_DEAD;
+					if (sl_answer_of(NULL, l) != SL_ANSWER_REFUSED) return RES_DEAD;
+					d_shader_refused = true;
 					fprintf(stderr, "resident: shader refused, the game starts without it\n");
 				}
 			}

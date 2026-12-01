@@ -69,6 +69,7 @@
 #include "shaderlist.h"
 #include "clock.h"
 #include "gbpal.h"
+#include "look.h"
 #include "ui.h"
 #include "wifi_menu.h"
 #include "usbkeys.h"
@@ -879,8 +880,9 @@ static bool gb_palette_tag(const char *tag)
 }
 
 /* The list a Palette row offers (gbpal.h). A Game Boy game picks its shades and a NES game its palette. A Game Boy
- * Color or Advance game draws its own colours, so it picks the core's colour correction, on or off. */
-typedef enum { PAL_NONE, PAL_GB, PAL_CC, PAL_NES } pal_list;
+ * Color or Advance game draws its own colours, so it picks the core's colour correction, on or off. Under the Flip's
+ * Retro a Game Boy game picks its screen instead (look.h), and the core draws plain grey for diatom to shade. */
+typedef enum { PAL_NONE, PAL_GB, PAL_CC, PAL_NES, PAL_SCREEN } pal_list;
 
 /* The list a shelf's Default Palette row offers. */
 static pal_list shelf_pal_list(const char *tag)
@@ -893,17 +895,40 @@ static pal_list shelf_pal_list(const char *tag)
 
 static bool palette_tag(const char *tag) { return shelf_pal_list(tag) != PAL_NONE; }
 
-static int pal_count(pal_list l) { return l == PAL_NES ? NESPAL_COUNT : l == PAL_CC ? CCPAL_COUNT : GBPAL_COUNT; }
-static const char *pal_label(pal_list l, int i) { return l == PAL_NES ? nespal_label(i) : l == PAL_CC ? ccpal_label(i) : gbpal_label(i); }
-static int pal_find(pal_list l, const char *label) { return l == PAL_NES ? nespal_find(label) : l == PAL_CC ? ccpal_find(label) : gbpal_find(label); }
+static int pal_count(pal_list l)
+{
+	return l == PAL_NES ? NESPAL_COUNT : l == PAL_CC ? CCPAL_COUNT : l == PAL_SCREEN ? GBSCREEN_COUNT : GBPAL_COUNT;
+}
+
+static const char *pal_label(pal_list l, int i)
+{
+	return l == PAL_NES ? nespal_label(i) : l == PAL_CC ? ccpal_label(i) : l == PAL_SCREEN ? gbscreen_label(i) : gbpal_label(i);
+}
+
+static int pal_find(pal_list l, const char *label)
+{
+	return l == PAL_NES ? nespal_find(label) : l == PAL_CC ? ccpal_find(label) : l == PAL_SCREEN ? gbscreen_find(label) : gbpal_find(label);
+}
 
 /* The core options that make entry i of a list on `core`. A Game Boy palette takes two. The other lists take one, and
  * `colors` comes back empty. */
 static bool pal_opts(pal_list l, int i, const char *core, char *preset, size_t pcap, char *colors, size_t ccap)
 {
+	if (l == PAL_SCREEN) return gbpal_opts(gbpal_find("Grayscale"), !strcmp(core, "gambatte"), preset, pcap, colors, ccap);
 	if (l == PAL_GB) return gbpal_opts(i, !strcmp(core, "gambatte"), preset, pcap, colors, ccap);
 	colors[0] = '\0';
 	return l == PAL_CC ? ccpal_opt(i, core, preset, pcap) : nespal_opt(i, preset, pcap);
+}
+
+/* Entry i of a list to the running game, as core options. No answer is waited for: an option diatom does not take
+ * is logged by it. */
+static void pal_send(pal_list l, int i, const char *core)
+{
+	char p[64], col[64], *eq;
+
+	if (!pal_opts(l, i, core, p, sizeof p, col, sizeof col)) return;
+	eq = strchr(p, '=');   plat_resident_line("SETOPT\tkey=%.*s\tvalue=%s", (int)(eq - p), p, eq + 1);
+	if (col[0]) { eq = strchr(col, '='); plat_resident_line("SETOPT\tkey=%.*s\tvalue=%s", (int)(eq - col), col, eq + 1); }
 }
 
 /* The shelf whose list and Default Palette a game follows. That is its own, except on the two Game Boy shelves, which
@@ -941,10 +966,131 @@ static void palette_default_save(const char *tag, int i)
 	db_set_str(db_lib(), key, pal_label(shelf_pal_list(tag), i));
 }
 
-/* The game's entry in `*list`, which is PAL_NONE (and the result -1) on a shelf with no Palette row. A row holding
- * a label from another list counts as no row: a zipped Color game could store a Game Boy palette before zips were
- * told apart. */
-static int palette_of(app *a, int sys, const game_entry *g, pal_list *list)
+/* The Flip's Look (look.h), a Game Boy, Game Boy Color or Game Boy Advance game's row in place of its Scanline
+ * Filter. Kept in the Scanline Filter's rows, shader.<TAG> for the shelf and shader.<TAG>.<file> for a game, and a
+ * monochrome game's screen in screen.<TAG>.<file>. The screen goes by the game, as the Palette list does. None on
+ * every other platform, and none without the scanline list, whose directory the look's names are in. */
+static look_screen game_screen(app *a, int sys, const game_entry *g)
+{
+#if defined(PLATFORM_MIYOO)
+	if (a->shaders.count > 1)
+		return look_screen_of(a->sys.systems[sys].tag, !strcmp(palette_shelf(a, sys, g), "GBC"));
+#else
+	(void)a; (void)sys; (void)g;
+#endif
+	return SCREEN_NONE;
+}
+
+/* Whether the shelf's Shader is its Look. */
+static bool look_tag(app *a, const char *tag)
+{
+#if defined(PLATFORM_MIYOO)
+	return a->shaders.count > 1 && look_screen_of(tag, 0) != SCREEN_NONE;
+#else
+	(void)a; (void)tag;
+	return false;
+#endif
+}
+
+static look_value sys_look(app *a, int sys)
+{
+	char key[CFG_STR + 16], name[SL_NAME];
+
+	snprintf(key, sizeof key, "shader.%s", a->sys.systems[sys].tag);
+	return look_find(&a->shaders, db_get_str(db_dev(), key, name, sizeof name, NULL) ? name : NULL);
+}
+
+/* The shelf's Default Look one step on. Leaving Clean corrects the Default Palette its colour games follow, as the
+ * in-game row corrects the game's (look_plan_of); a game's own Palette row is left as it is. */
+static void sys_look_step(app *a, int sys, int d)
+{
+	char key[CFG_STR + 16];
+	const char *tag = a->sys.systems[sys].tag, *colour = look_colour_shelf(tag);
+	look_value was = sys_look(a, sys), v = look_next(was, d);
+	look_plan p = look_plan_of(was, v, look_screen_of(tag, 1), palette_default_of(colour) == 0, true);
+
+	snprintf(key, sizeof key, "shader.%s", tag);
+	if (p.keep) db_set_str(db_dev(), key, look_stored(v));
+	if (p.correct) palette_default_save(colour, 0);
+}
+
+/* Clean for a game with no screen. */
+static look_value game_look(app *a, int sys, const game_entry *g)
+{
+	char key[LIB_PATH + 48], name[SL_NAME];
+
+	if (game_screen(a, sys, g) == SCREEN_NONE) return LOOK_CLEAN;
+	ovr_key(key, sizeof key, "shader", a, sys, g);
+	return db_get_str(db_dev(), key, name, sizeof name, NULL) ? look_find(&a->shaders, name) : sys_look(a, sys);
+}
+
+static void game_look_save(app *a, int sys, const game_entry *g, look_value v)
+{
+	char key[LIB_PATH + 48];
+
+	ovr_key(key, sizeof key, "shader", a, sys, g);
+	db_set_str(db_dev(), key, look_stored(v));
+}
+
+static int game_gbscreen(app *a, int sys, const game_entry *g)
+{
+	char key[LIB_PATH + 48], name[16];
+
+	ovr_key(key, sizeof key, "screen", a, sys, g);
+	return db_get_str(db_dev(), key, name, sizeof name, NULL) ? gbscreen_find(name) : 0;
+}
+
+static void game_gbscreen_save(app *a, int sys, const game_entry *g, int i)
+{
+	char key[LIB_PATH + 48];
+
+	ovr_key(key, sizeof key, "screen", a, sys, g);
+	db_set_str(db_dev(), key, gbscreen_label(i));
+}
+
+/* The SETDISPLAY fields for look `v` on this game, "" for Clean. The one place a look becomes a chain: the launch
+ * and the in-game rows all ask here. */
+static const char *look_fields_of(app *a, int sys, const game_entry *g, look_value v, int gbscreen, char *f, size_t cap)
+{
+	char dir[CFG_STR * 2];
+
+	snprintf(dir, sizeof dir, "%s/shaders", P_ROOT);
+	if (v == LOOK_CLEAN || !look_fields(v, game_screen(a, sys, g), gbscreen, dir, f, cap)) return "";
+	return f;
+}
+
+/* Look `v` on Game Boy screen `gbscreen` to the paused game. True once diatom draws it: one it refuses is not kept by
+ * the caller, and the old one stays on, as with the Scanline Filter (sh_key). */
+static bool look_send(app *a, int sys, const game_entry *g, look_value v, int gbscreen)
+{
+	char f[512];
+	const char *l = look_fields_of(a, sys, g, v, gbscreen, f, sizeof f);
+
+	if (!*l) l = "shader=none";
+	plat_resident_line("SETDISPLAY\t%s", l);
+	fprintf(stderr, "look: %s: SETDISPLAY\t%s\n", look_label(v), l);
+	if (plat_resident_sync_rect(l, 2000)) return true;
+	fprintf(stderr, "look: %s not applied\n", look_label(v));
+	return false;
+}
+
+/* What a launch tells the game to draw: its Look where it has a screen, else its Shader (shader_fields). */
+static const char *game_shader_fields(app *a, int sys, const game_entry *g, char *f, size_t cap)
+{
+	if (game_screen(a, sys, g) != SCREEN_NONE) {
+		look_value v = game_look(a, sys, g);
+		const char *l = look_fields_of(a, sys, g, v, game_gbscreen(a, sys, g), f, cap);
+
+		fprintf(stderr, "look: %s at launch: SETDISPLAY\t%s\n", look_label(v), *l ? l : "shader=none");
+		return l;
+	}
+	return shader_fields(a, game_shader(a, sys, g), f, cap);
+}
+
+/* The game's entry in `*list` as Clean draws it, whatever its Look. `*list` is PAL_NONE (and the result -1) on a
+ * shelf with no Palette row. A row holding a label from another list counts as no row: a zipped Color game could
+ * store a Game Boy palette before zips were told apart. */
+static int palette_own(app *a, int sys, const game_entry *g, pal_list *list)
 {
 	char key[LIB_PATH + 32], name[CFG_STR];
 	const char *base, *from = palette_shelf(a, sys, g);
@@ -957,6 +1103,17 @@ static int palette_of(app *a, int sys, const game_entry *g, pal_list *list)
 	if (!db_get_str(db_lib(), key, name, sizeof name, NULL)) return palette_default_of(from);
 	i = pal_find(*list, name);
 	return strcmp(pal_label(*list, i), name) ? palette_default_of(from) : i;
+}
+
+/* The game's entry as its Palette row shows it: under Retro (`retro`) a monochrome game's screen. The palette it had
+ * stays stored, and is its own again under Clean. */
+static int palette_of(app *a, int sys, const game_entry *g, bool retro, pal_list *list)
+{
+	int i = palette_own(a, sys, g, list);
+
+	if (*list != PAL_GB || !retro) return i;
+	*list = PAL_SCREEN;
+	return game_gbscreen(a, sys, g);
 }
 
 static void palette_save(const char *tag, const game_entry *g, pal_list list, int i)
@@ -5195,6 +5352,25 @@ static void aout_retry_in_game(void)
 
 static bool battery_warn_tick(void);
 
+/* The Look of the game playing (look_session), settled once diatom has answered the launch's chain. A monochrome
+ * game launched under Retro was sent plain grey, and waits here with its own palette in case that answer is a
+ * refusal (plat_resident_shader_refused); core NULL: none waiting. */
+static struct { look_session s; bool settled; pal_list list; int i; const char *core; } g_look;
+
+/* What the in-game rows read. The refusal comes before RUNNING, so once the game runs the answer is in. */
+static look_session *look_now(void)
+{
+	if (!g_look.settled && plat_resident_running()) {
+		g_look.settled = true;
+		g_look.s = look_session_of(g_look.s.stored, plat_resident_shader_refused());
+		if (plat_resident_shader_refused() && g_look.core) {
+			fprintf(stderr, "look: refused at launch, the game's own palette\n");
+			pal_send(g_look.list, g_look.i, g_look.core);
+		}
+	}
+	return &g_look.s;
+}
+
 static void on_game_tick(void)
 {
 #if defined(PLATFORM_RGDS)
@@ -5204,6 +5380,8 @@ static void on_game_tick(void)
 	char msg[96];
 
 	int rc;
+
+	look_now();
 
 	/* Muse, bounded: read what has arrived, and send at most one PLAY when a
 	 * track ends - which is what keeps an album going through a game.
@@ -8788,10 +8966,13 @@ static void menu_ui(app *a, screen_id screen, int sys, sys_ui *u_,
 		u.ports      = is_ports(sc);
 		u.core_game  = alt_core(sc) >= 0;
 		u.engine     = engine_label(a, sys);
-		u.shader     = a->shaders.e[a->view[sys].shader].name;
+		u.look       = look_tag(a, sc->tag);
+		u.shader     = u.look ? look_label(sys_look(a, sys)) : a->shaders.e[a->view[sys].shader].name;
 		u.shader_live = a->shaders.count > 1 && !(is_pico8(sc) && a->view[sys].native);
 #if defined(PLATFORM_MIYOO)
-		u.scaling_live = !(is_pico8(sc) && a->view[sys].native) && !dmode_whole(a->view[sys].dmode);
+		/* A Retro look has its own scaler, as Integer has whole pixels. */
+		u.scaling_live = !(is_pico8(sc) && a->view[sys].native) && !dmode_whole(a->view[sys].dmode) &&
+		                 !(u.look && sys_look(a, sys) != LOOK_CLEAN);
 		u.scaling      = u.muse || u.fav || u.ports ? NULL : SCALINGS[sys_scaling(a, sys)].label;
 #endif
 		u.governor   = u.muse || u.fav ? NULL : GOV_NAME[sys_gov(a, sys)];
@@ -9011,7 +9192,7 @@ static int pick_panel(app *a, const char *heading, const char *msg,
 static const struct { const char *kind[3]; char sep; bool lib; } OVR_KINDS[SR_ROWS] = {
 	[SR_CORE]    = { { "engine" }, '/', false },
 	[SR_DISPLAY] = { { "display", "dsfill", "dsswap" }, '.', false },
-	[SR_SHADER]  = { { "shader" }, '.', false },
+	[SR_SHADER]  = { { "shader", "screen" }, '.', false },
 	[SR_SCALING] = { { "scaling" }, '.', false },
 	[SR_GOVERNOR] = { { "governor" }, '.', false },
 	[SR_HOTKEYS] = { { "ghotkey", "gbtnmap" }, '/', true },
@@ -11094,7 +11275,10 @@ static void go_refresh(go_ctx *c)
 	v = db_get_int(db_dev(), key, -1);
 	c->fill = v >= 0 ? game_fill(a, c->owner, g) : -1;
 	ovr_key(key, sizeof key, "shader", a, c->owner, g);
-	c->shader = db_has(db_dev(), key) ? game_shader(a, c->owner, g) : -1;
+	if (game_screen(a, c->owner, g) != SCREEN_NONE)
+		c->shader = db_has(db_dev(), key) ? (int)game_look(a, c->owner, g) : -1;
+	else
+		c->shader = db_has(db_dev(), key) ? game_shader(a, c->owner, g) : -1;
 #if defined(PLATFORM_MIYOO)
 	ovr_key(key, sizeof key, "scaling", a, c->owner, g);
 	c->scaling = db_has(db_dev(), key) ? scaling_get(key, -1) : -1;
@@ -11102,7 +11286,7 @@ static void go_refresh(go_ctx *c)
 	c->scaling = -1;
 #endif
 	c->gov = game_gov_own(a, c->owner, g);
-	c->pal = palette_of(a, c->owner, g, &c->pal_list);
+	c->pal = palette_own(a, c->owner, g, &c->pal_list);
 	c->pal_shown = c->pal >= 0;
 	snprintf(key, sizeof key, "palette.%s.%s", s->tag, b ? b + 1 : g->file);
 	if (!db_has(db_lib(), key)) c->pal = -1;
@@ -11128,7 +11312,8 @@ static int go_build(void *ctx, menu_row *rows, int max, const char **heading)
 	u.fill_shown = ds_fill_shown(s->tag);
 	u.fill = c->fill >= 0 ? FILL_LABEL[c->fill] : NULL;
 	u.shaders = a->shaders.count > 1;
-	u.shader = c->shader >= 0 ? a->shaders.e[c->shader].name : NULL;
+	u.look = game_screen(a, c->owner, c->g) != SCREEN_NONE;
+	u.shader = c->shader >= 0 ? (u.look ? look_label((look_value)c->shader) : a->shaders.e[c->shader].name) : NULL;
 #if defined(PLATFORM_MIYOO)
 	u.scaling_shown = true;
 	u.scaling = c->scaling >= 0 ? SCALINGS[c->scaling].label : NULL;
@@ -11199,10 +11384,17 @@ static menu_result go_key(app *a, void *ctx, in_button key, int sel)
 		break;
 	}
 	case GO_SHADER:
-		for (n = 0; n < a->shaders.count && n < SL_MAX; n++) opts[n] = n;
-		v = go_step(opts, n, c->shader, d);
-		if (v >= 0) game_shader_save(a, c->owner, g, v);
-		else { ovr_key(key_, sizeof key_, "shader", a, c->owner, g); db_del(db_dev(), key_); }
+		if (game_screen(a, c->owner, g) != SCREEN_NONE) {
+			for (n = 0; n < LOOK_COUNT; n++) opts[n] = n;
+			v = go_step(opts, n, c->shader, d);
+			if (v >= 0) game_look_save(a, c->owner, g, (look_value)v);
+			else { ovr_key(key_, sizeof key_, "shader", a, c->owner, g); db_del(db_dev(), key_); }
+		} else {
+			for (n = 0; n < a->shaders.count && n < SL_MAX; n++) opts[n] = n;
+			v = go_step(opts, n, c->shader, d);
+			if (v >= 0) game_shader_save(a, c->owner, g, v);
+			else { ovr_key(key_, sizeof key_, "shader", a, c->owner, g); db_del(db_dev(), key_); }
+		}
 		break;
 #if defined(PLATFORM_MIYOO)
 	case GO_SCALING:
@@ -12174,7 +12366,8 @@ static int menu_shelf_width(app *a)
 			mw = menu_measure(d, dn, dh);
 			if (mw > w) w = mw;
 			for (j = 0; j < dn; j++) {
-				int m = ids[j] == SD_DISPLAY ? DMODE_COUNT : ids[j] == SD_SHADER ? a->shaders.count
+				bool ltag = look_tag(a, a->sys.systems[i].tag);
+				int m = ids[j] == SD_DISPLAY ? DMODE_COUNT : ids[j] == SD_SHADER ? (ltag ? LOOK_COUNT : a->shaders.count)
 #if defined(PLATFORM_MIYOO)
 				      : ids[j] == SD_SCALING ? SCALING_COUNT
 #endif
@@ -12185,7 +12378,7 @@ static int menu_shelf_width(app *a)
 
 				for (k = 0; d[j].live && k < m; k++) {
 					d[j].value = ids[j] == SD_DISPLAY ? DMODES[k].label
-					           : ids[j] == SD_SHADER ? a->shaders.e[k].name
+					           : ids[j] == SD_SHADER ? (ltag ? look_label((look_value)k) : a->shaders.e[k].name)
 #if defined(PLATFORM_MIYOO)
 					           : ids[j] == SD_SCALING ? SCALINGS[k].label
 #endif
@@ -15701,6 +15894,11 @@ static menu_result sd_key(app *a, void *ctx, in_button key, int sel)
 		ds_fill_step(d ? d : 1);
 		break;
 	case SD_SHADER:
+		/* Default Look: left and right step it, A steps forward, as Scaling. */
+		if (look_tag(a, sc->tag)) {
+			sys_look_step(a, sys, d ? d : 1);
+			break;
+		}
 		/* Shader (plorpos-8xu): left and right step through the list; A
 		 * opens it, as the in-game row does. */
 		if (a->shaders.count <= 1) break;
@@ -15719,8 +15917,9 @@ static menu_result sd_key(app *a, void *ctx, in_button key, int sel)
 #if defined(PLATFORM_MIYOO)
 	case SD_SCALING:
 		/* Scaling: left and right step it, A steps forward, saved at once.
-		 * Not for native PICO-8 or Integer display. */
-		if (!dmode_whole(v->dmode) && !(is_pico8(sc) && v->native)) {
+		 * Not for native PICO-8, Integer display, or a Retro look. */
+		if (!dmode_whole(v->dmode) && !(is_pico8(sc) && v->native) &&
+		    !(look_tag(a, sc->tag) && sys_look(a, sys) != LOOK_CLEAN)) {
 			int k = sys_scaling(a, sys) + (d ? d : 1);
 
 			sys_scaling_save(a, sys, (k + SCALING_COUNT) % SCALING_COUNT);
@@ -16779,7 +16978,7 @@ static void game_switch(app *a)
 /* What the in-game menu changed in this session but did not keep, with Save
  * Per-Game Overrides off (plorpos-bn9.4): -1 = nothing, the saved one shows.
  * Emptied at every launch. The display mode needs no slot: diatom says it. */
-static struct { int fill, shader, scaling, pal; } g_sess = { -1, -1, -1, -1 };
+static struct { int fill, shader, scaling, pal, gbscreen; } g_sess = { -1, -1, -1, -1, -1 };
 
 /* Change the mode, keep it, tell the running game, and take back the rect so
  * the backdrop behind the menu redraws where the game is about to be. */
@@ -16812,7 +17011,7 @@ static void gm_cycle_display(app *a, int d)
 	k = dmode_step(a->sys.systems[sys].tag, gm_dmode_now(a), d);
 	if (plat_save_overrides()) game_dmode_save(a, sys, g, k);
 	plat_resident_line("SETDISPLAY\tmode=%s", DMODES[k].name);
-	plat_resident_sync_rect(150);
+	plat_resident_sync_rect(NULL, 150);
 }
 
 /* The DS's Display for this game alone, sent to it at once. */
@@ -16825,7 +17024,7 @@ static void gm_fill_step(app *a, int d)
 	if (plat_save_overrides()) game_fill_save(a, sys, g, v);
 	else g_sess.fill = v;
 	plat_resident_line("SETDISPLAY\tfill=%s", FILL_NAME[v]);
-	plat_resident_sync_rect(150);
+	plat_resident_sync_rect(NULL, 150);
 }
 
 #if defined(PLATFORM_MIYOO)
@@ -16839,7 +17038,37 @@ static void gm_scaling_step(app *a, int d)
 	if (plat_save_overrides()) game_scaling_save(a, sys, g, k);
 	else g_sess.scaling = k;
 	plat_resident_line("SETDISPLAY\tfilter=%s", SCALINGS[k].name);
-	plat_resident_sync_rect(150);
+	plat_resident_sync_rect(NULL, 150);
+}
+
+/* Look for this game alone, sent to it at once, as Display is, and kept once diatom draws it. What it does to the
+ * Palette is look_plan_of's. */
+static void gm_look_step(app *a, int d)
+{
+	int sys, pal, gbs;
+	const game_entry *g = playing(a, &sys);
+	look_session *s = look_now();
+	look_value v = look_next(s->active, d);
+	const char *core = shelf_core(a, sys, g->file);
+	pal_list list;
+	look_plan p;
+
+	pal = palette_of(a, sys, g, look_retro(*s), &list);
+	if (pal >= 0 && list != PAL_SCREEN && g_sess.pal >= 0) pal = g_sess.pal;
+	gbs = g_sess.gbscreen >= 0 ? g_sess.gbscreen : game_gbscreen(a, sys, g);
+	p = look_change(s, v, game_screen(a, sys, g), list == PAL_CC && pal == 0,
+	                look_send(a, sys, g, v, gbs));
+	if (p.keep && plat_save_overrides()) game_look_save(a, sys, g, v);
+	if (p.correct) {
+		if (plat_save_overrides()) palette_save(a->sys.systems[sys].tag, g, PAL_CC, 0);
+		else g_sess.pal = 0;
+		pal_send(PAL_CC, 0, core);
+	}
+	if (p.core != LOOK_CORE_KEEP && (pal = palette_of(a, sys, g, look_retro(*s), &list)) >= 0) {
+		if (list == PAL_SCREEN && g_sess.gbscreen >= 0) pal = g_sess.gbscreen;
+		else if (list != PAL_SCREEN && g_sess.pal >= 0) pal = g_sess.pal;
+		pal_send(list, pal, core);
+	}
 }
 #endif
 
@@ -16860,9 +17089,11 @@ static int gm_build(app *a, menu_row *out, gm_bufs *b)
 		u.nds    = is_nds_tag(a->sys.systems[sys].tag);
 		u.fill   = ds_fill_shown(a->sys.systems[sys].tag)
 		           ? FILL_LABEL[g_sess.fill >= 0 ? g_sess.fill : game_fill(a, sys, g)] : NULL;
-		u.shader = a->shaders.e[g_sess.shader >= 0 ? g_sess.shader : game_shader(a, sys, g)].name;
+		u.look   = game_screen(a, sys, g) != SCREEN_NONE;
+		u.shader = u.look ? look_label(look_now()->active)
+		                  : a->shaders.e[g_sess.shader >= 0 ? g_sess.shader : game_shader(a, sys, g)].name;
 #if defined(PLATFORM_MIYOO)
-		u.scaling_live = !dmode_whole(gm_dmode_now(a));
+		u.scaling_live = !dmode_whole(gm_dmode_now(a)) && !look_retro(*look_now());
 		u.scaling = SCALINGS[g_sess.scaling >= 0 ? g_sess.scaling : game_scaling(a, sys, g)].label;
 #else
 		u.scaling = NULL;
@@ -16874,8 +17105,11 @@ static int gm_build(app *a, menu_row *out, gm_bufs *b)
 		sysview *sv = &a->view[a->sys_cursor];
 		int o = shelf_owner(a, a->sys_cursor, sv->cursor);
 		pal_list list;
-		int pal = palette_of(a, o, &sv->list.items[sv->cursor], &list);
-		if (pal >= 0 && g_sess.pal >= 0) pal = g_sess.pal;
+		int pal = palette_of(a, o, &sv->list.items[sv->cursor], look_retro(*look_now()), &list);
+		if (pal >= 0) {
+			if (list == PAL_SCREEN && g_sess.gbscreen >= 0) pal = g_sess.gbscreen;
+			else if (list != PAL_SCREEN && g_sess.pal >= 0) pal = g_sess.pal;
+		}
 		u.palette = pal < 0 ? NULL : pal_label(list, pal);
 	}
 	u.stylus = NULL;
@@ -23568,11 +23802,17 @@ static int gm_width(app *a)
 	}
 	/* And every shader name, for the same reason: picking one must not
 	 * resize the panel the player comes back to. */
-	for (k = 0; k < a->shaders.count && rows[GM_SHADER].live; k++) {
-		int mw;
-		rows[GM_SHADER].value = a->shaders.e[k].name;
-		mw = gm_measure(rows);
-		if (mw > w) w = mw;
+	{
+		int sys;
+		const game_entry *g = playing(a, &sys);
+		bool look = game_screen(a, sys, g) != SCREEN_NONE;
+
+		for (k = 0; k < (look ? LOOK_COUNT : a->shaders.count) && rows[GM_SHADER].live; k++) {
+			int mw;
+			rows[GM_SHADER].value = look ? look_label((look_value)k) : a->shaders.e[k].name;
+			mw = gm_measure(rows);
+			if (mw > w) w = mw;
+		}
 	}
 #if defined(PLATFORM_MIYOO)
 	for (k = 0; k < SCALING_COUNT && rows[GM_SCALING].value; k++) {
@@ -23586,7 +23826,7 @@ static int gm_width(app *a)
 		sysview *sv = &a->view[a->sys_cursor];
 		pal_list list;
 
-		palette_of(a, shelf_owner(a, a->sys_cursor, sv->cursor), &sv->list.items[sv->cursor], &list);
+		palette_of(a, shelf_owner(a, a->sys_cursor, sv->cursor), &sv->list.items[sv->cursor], look_retro(*look_now()), &list);
 		for (k = 0; k < pal_count(list); k++) {
 			int mw;
 			rows[GM_PALETTE].value = pal_label(list, k);
@@ -24009,7 +24249,7 @@ static menu_result sh_key(app *a, void *ctx, in_button key, int sel)
 	plat_resident_line("SETDISPLAY\t%s", f);
 	/* A two-pass compile measured 89 ms on the GKD (diatom ADR-0041); the
 	 * bound is for a Diatom that never answers, not for the usual case. */
-	if (!plat_resident_sync_rect(2000)) {
+	if (!plat_resident_sync_rect(f, 2000)) {
 		fprintf(stderr, "shader: %s not applied\n", a->shaders.e[sel].name);
 		return MENU_DONE;
 	}
@@ -24059,6 +24299,7 @@ static void shelf_shader_screen(app *a, int sys)
 typedef struct {
 	gm_ctx           *gm;
 	const game_entry *g;
+	int               sys;  /* the owner's */
 	int               cur;
 	const char       *tag;
 	pal_list          list;
@@ -24070,11 +24311,14 @@ static pal_ctx pal_game(app *a, gm_ctx *gm)
 {
 	sysview *sv = &a->view[a->sys_cursor];
 	int o = shelf_owner(a, a->sys_cursor, sv->cursor);
-	pal_ctx c = { .gm = gm, .g = &sv->list.items[sv->cursor], .tag = a->sys.systems[o].tag,
+	pal_ctx c = { .gm = gm, .g = &sv->list.items[sv->cursor], .sys = o, .tag = a->sys.systems[o].tag,
 	              .core = shelf_core(a, o, sv->list.items[sv->cursor].file) };
 
-	c.cur = palette_of(a, o, c.g, &c.list);
-	if (c.cur >= 0 && g_sess.pal >= 0) c.cur = g_sess.pal;
+	c.cur = palette_of(a, o, c.g, look_retro(*look_now()), &c.list);
+	if (c.cur >= 0) {
+		if (c.list == PAL_SCREEN && g_sess.gbscreen >= 0) c.cur = g_sess.gbscreen;
+		else if (c.list != PAL_SCREEN && g_sess.pal >= 0) c.cur = g_sess.pal;
+	}
 	return c;
 }
 
@@ -24098,16 +24342,17 @@ static int pal_build(void *ctx, menu_row *rows, int max, const char **heading)
 static menu_result pal_key(app *a, void *ctx, in_button key, int sel)
 {
 	pal_ctx *c = ctx;
-	char p[64], col[64];
 
-	(void)a;
 	if (key != IN_ACCEPT) return MENU_STAY;
-	/* Kept even when it is the one showing: a game that has chosen keeps it when the shelf's default changes. */
-	if (sel != c->cur && pal_opts(c->list, sel, c->core, p, sizeof p, col, sizeof col)) {
-		char *eq;
-		eq = strchr(p, '=');   plat_resident_line("SETOPT\tkey=%.*s\tvalue=%s", (int)(eq - p), p, eq + 1);
-		if (col[0]) { eq = strchr(col, '='); plat_resident_line("SETOPT\tkey=%.*s\tvalue=%s", (int)(eq - col), col, eq + 1); }
+	if (c->list == PAL_SCREEN) {
+		if (sel != c->cur && look_send(a, c->sys, c->g, look_now()->active, sel)) {
+			if (plat_save_overrides()) game_gbscreen_save(a, c->sys, c->g, sel);
+			else g_sess.gbscreen = sel;
+		}
+		return MENU_DONE;
 	}
+	/* Kept even when it is the one showing: a game that has chosen keeps it when the shelf's default changes. */
+	if (sel != c->cur) pal_send(c->list, sel, c->core);
 	if (plat_save_overrides()) palette_save(c->tag, c->g, c->list, sel);
 	else g_sess.pal = sel;
 	return MENU_DONE;
@@ -24265,6 +24510,16 @@ static menu_result gm_key(app *a, void *ctx, in_button key, int sel)
 		return MENU_STAY;
 	}
 #if defined(PLATFORM_MIYOO)
+	/* Look, where the game has a screen: left steps back, right and A forward. */
+	if (sel == GM_SHADER && (key == IN_LEFT || key == IN_RIGHT || key == IN_ACCEPT)) {
+		int sys;
+		const game_entry *g = playing(a, &sys);
+
+		if (game_screen(a, sys, g) != SCREEN_NONE) {
+			gm_look_step(a, key == IN_LEFT ? -1 : 1);
+			return MENU_STAY;
+		}
+	}
 	/* The Flip's Scanline Filter is On / Off: left and right turn it over, as they do in the shelf menu. */
 	if (sel == GM_SHADER && (key == IN_LEFT || key == IN_RIGHT)) {
 		sh_ctx sc = sh_game(a, c);
@@ -24275,7 +24530,7 @@ static menu_result gm_key(app *a, void *ctx, in_button key, int sel)
 	/* Scaling: to the running game at once, as Display is, so it is judged
 	 * against the game it is for. */
 	if (sel == GM_SCALING && (key == IN_LEFT || key == IN_RIGHT || key == IN_ACCEPT)) {
-		if (dmode_whole(gm_dmode_now(a))) return MENU_STAY;
+		if (dmode_whole(gm_dmode_now(a)) || look_retro(*look_now())) return MENU_STAY;
 		gm_scaling_step(a, key == IN_LEFT ? -1 : 1);
 		return MENU_STAY;
 	}
@@ -25697,7 +25952,7 @@ static void launch_one(app *a)
 	unsigned t_in = plat_now_ms(), t_prep, t_ready, t_a, t_b, t_c, t_d;
 
 	if (v->list.count == 0) return;
-	g_sess.fill = g_sess.shader = g_sess.scaling = g_sess.pal = -1;   /* a new session (plorpos-bn9.4) */
+	g_sess.fill = g_sess.shader = g_sess.scaling = g_sess.pal = g_sess.gbscreen = -1;   /* a new session (plorpos-bn9.4) */
 
 	snprintf(core, sizeof core, "%s/cores/%s_libretro.so", P_ROOT, shelf_core(a, o, v->list.items[v->cursor].file));
 	snprintf(elf, sizeof elf, "%s/diatom", P_ROOT);
@@ -25711,9 +25966,15 @@ static void launch_one(app *a)
 	 * older card stored for the whole system cannot decide it. */
 	{
 		pal_list list;
-		int pal = palette_of(a, o, &v->list.items[v->cursor], &list);
-		if (pal >= 0) pal_opts(list, pal, shelf_core(a, o, romfile),
-		                       palp, sizeof palp, palc, sizeof palc);
+		look_value look = game_look(a, o, &v->list.items[v->cursor]);
+		int pal = palette_of(a, o, &v->list.items[v->cursor], look != LOOK_CLEAN, &list);
+
+		if (pal >= 0) pal_opts(list, pal, shelf_core(a, o, romfile), palp, sizeof palp, palc, sizeof palc);
+		g_look.s = look_session_of(look, false);
+		g_look.settled = false;
+		g_look.core = NULL;
+		if (list == PAL_SCREEN && (g_look.i = palette_own(a, o, &v->list.items[v->cursor], &g_look.list)) >= 0)
+			g_look.core = shelf_core(a, o, romfile);
 	}
 	disc = disc_of(a, o, &v->list.items[v->cursor]);
 	/* Each shelf's saves in a folder named as its Roms folder, so the same
@@ -25918,7 +26179,7 @@ static void launch_one(app *a)
 			.console = console, .cheevos = active[0] ? active : NULL,
 			.opts = { palp[0] ? palp : NULL, palc[0] ? palc : NULL },
 			.disc = disc + 1,
-			.shader = shader_fields(a, game_shader(a, o, &v->list.items[v->cursor]), shf, sizeof shf),
+			.shader = game_shader_fields(a, o, &v->list.items[v->cursor], shf, sizeof shf),
 			/* The mode is Diatom's own global and survives from the last
 			 * game, so a system never set would otherwise inherit whatever
 			 * the previous one chose; on RUN so the first frame has it. */

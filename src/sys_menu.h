@@ -360,6 +360,8 @@ typedef struct {
 	 * on PICO-8's shelf running native, which never goes through Diatom. */
 	const char *shader;
 	bool        shader_live;
+	/* The Flip's Game Boy, Color and Advance shelves: the row is Look and `shader` its label (look.h). */
+	bool        look;
 	/* The Flip's Scaling label ("Crisp"|"Soft"), NULL on every other port, and
 	 * whether it is live (greyed when Display Mode is Integer or PICO-8 native). */
 	const char *scaling;

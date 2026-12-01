@@ -116,7 +116,8 @@ int go_rows(const go_ui *u, menu_row *out, go_row *ids)
 	/* Both panels, always, on the RG DS: nothing to lay out or fit (plorpos-rgds.18.1). */
 	if (u->nds) for (int i = 1; i < n; i++) out[i].live = false;
 #endif
-	if (u->shaders) { ids[n] = GO_SHADER; out[n++] = (menu_row){ SHADER_LABEL, u->shader ? SHADER_VALUE(u->shader) : GO_DEFAULT, true }; }
+	if (u->shaders) { ids[n] = GO_SHADER; out[n++] = u->look ? (menu_row){ "Look", V(u->shader), true }
+	                                                         : (menu_row){ SHADER_LABEL, u->shader ? SHADER_VALUE(u->shader) : GO_DEFAULT, true }; }
 	if (u->scaling_shown) { ids[n] = GO_SCALING; out[n++] = (menu_row){ "Scaling", V(u->scaling), true }; }
 	if (u->governors) { ids[n] = GO_GOVERNOR; out[n++] = (menu_row){ "Governor", V(u->governor), true }; }
 	/* Turbo Assignments is a row inside Hotkeys (plorpos-5tm.26). */
@@ -153,6 +154,10 @@ int gm_rows(const gm_ui *u, menu_row *out, gm_bufs *b)
 	 * over, as Cheevos is with no set. */
 	out[GM_SHADER].value = SHADER_VALUE(u->shaders ? u->shader : "None");
 	out[GM_SHADER].live  = u->shaders;
+	if (u->look) {
+		out[GM_SHADER].label = "Look";
+		out[GM_SHADER].value = u->shader;
+	}
 	/* Under the scanline filter: how the picture is scaled to the panel. */
 	out[GM_SCALING].value = u->scaling;
 	out[GM_SCALING].live  = u->scaling != NULL && u->scaling_live;
