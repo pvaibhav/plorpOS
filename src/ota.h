@@ -53,7 +53,7 @@ typedef enum {
 
 typedef struct {
 	ota_phase phase;
-	char      ver[24];        /* the release found */
+	char      ver[32];        /* the release found */
 	long long size;           /* its zip, bytes */
 	long long got;            /* downloaded so far */
 	bool      verifying;      /* OTA_STAGING: checking the checksum */

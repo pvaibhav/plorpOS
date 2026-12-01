@@ -25,7 +25,7 @@
 
 /* Ten is plenty: a port's newest zip is never further back than that. A card
  * can point the check at a test mirror: one URL in <card>/.ota-url. */
-#define OTA_API   "https://api.github.com/repos/thwonp/plorpOS/releases?per_page=10"
+#define OTA_API   "https://api.github.com/repos/pvaibhav/plorpOS/releases?per_page=10"
 #define REL_JSON  "/tmp/plorpos-ota-releases.json"
 #define SUMS_TMP  "/tmp/plorpos-ota-SHA256SUMS"
 #define STATE     "/tmp/plorpos-ota.state"
@@ -40,7 +40,9 @@ static unsigned now_ms(void)
 	return (unsigned)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
-/* Dotted numbers, compared as numbers: 1.10 is newer than 1.9, 1.9.1 than 1.9. */
+/* Dotted numbers, compared as numbers: 1.10 is newer than 1.9, 1.9.1 than 1.9.
+ * If the dotted parts match, a fork build suffix ("-pvaibhav<N>") compares
+ * numerically too (2.0.1-pvaibhav2 > 2.0.1-pvaibhav1 > 2.0.1). */
 static int ver_cmp(const char *a, const char *b)
 {
 	for (;;) {
@@ -48,10 +50,31 @@ static int ver_cmp(const char *a, const char *b)
 		long x = strtol(a, &ea, 10), y = strtol(b, &eb, 10);
 
 		if (x != y) return x < y ? -1 : 1;
-		if (*ea != '.' && *eb != '.') return 0;
+		if (*ea != '.' && *eb != '.') {
+			long fa = strncmp(ea, "-pvaibhav", 9) == 0 ? strtol(ea + 9, NULL, 10) : 0;
+			long fb = strncmp(eb, "-pvaibhav", 9) == 0 ? strtol(eb + 9, NULL, 10) : 0;
+
+			return fa < fb ? -1 : fa > fb ? 1 : 0;
+		}
 		a = *ea == '.' ? ea + 1 : ea;
 		b = *eb == '.' ? eb + 1 : eb;
 	}
+}
+
+/* Valid version slice between "plorpOS-v" and "-<OTA_PORT>.zip": dotted
+ * version, optionally followed by "-pvaibhav<digits>". Rejects any other
+ * hyphenated suffix (e.g. "-rc1" or another port's "-update"). */
+static bool ver_ok(const char *s, size_t n)
+{
+	const char *d = memchr(s, '-', n);
+
+	if (!d) return n > 0;
+	if (d == s) return false;
+	n -= (size_t)(d - s);
+	if (n <= 9 || memcmp(d, "-pvaibhav", 9) != 0) return false;
+	for (size_t i = 9; i < n; i++)
+		if (d[i] < '0' || d[i] > '9') return false;
+	return true;
 }
 
 static void fail(ota_job *j, const char *why)
@@ -133,7 +156,7 @@ void ota_check(ota_job *j)
 static void pick(ota_job *j)
 {
 	static const char pre[] = "plorpOS-v", suf[] = "-" OTA_PORT ".zip";
-	char *text = NULL, name[96], ver[24], path[600];
+	char *text = NULL, name[96], ver[32], path[600];
 	long len;
 	jsv root, it = {0}, rel, v, assets, ai, as;
 	FILE *f = fopen(REL_JSON, "rb");
@@ -173,7 +196,7 @@ static void pick(ota_job *j)
 			    || strcmp(name + n - (sizeof suf - 1), suf))
 				continue;
 			n -= sizeof pre - 1 + sizeof suf - 1;
-			if (n >= sizeof ver || memchr(name + sizeof pre - 1, '-', n)) continue;
+			if (n >= sizeof ver || !ver_ok(name + sizeof pre - 1, n)) continue;
 			memcpy(ver, name + sizeof pre - 1, n);
 			ver[n] = '\0';
 			if (!js_member(as, "browser_download_url", &v) || !js_str(v, j->url, sizeof j->url))

@@ -6,7 +6,7 @@
 # ".zip") must match exactly one asset of a full release: its own.
 cd "$(dirname "$0")/.." || exit 1
 CC=${HOSTCC:-cc}
-VER=2.0
+VER=2.0.1-pvaibhav1
 FAIL=0
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
@@ -44,7 +44,7 @@ while read -r plat zip packager; do
 	[ "$port" = "$zip" ] || bad "$plat: src/ota.h says '$port', the release zip is '$zip'"
 	{ grep -qE "PORT=$zip\$|-$zip\.zip" "$packager" ||
 	  { [ "$zip" = "$plat" ] && grep -q 'PORT=\$PLATFORM$' "$packager"; }; } || bad "$plat: $packager does not write -$zip.zip"
-	m=$(grep -E "^plorpOS-v[^-]+-$port\.zip\$" "$T/assets")
+	m=$(grep -E "^plorpOS-v[^-]+(-pvaibhav[0-9]+)?-$port\.zip\$" "$T/assets")
 	[ "$m" = "plorpOS-v$VER-$zip.zip" ] || bad "$plat: its check takes [$(echo $m)] from a release"
 	[ $ok = 1 ] && echo "ok   $plat -> plorpOS-v$VER-$port.zip"
 done < "$T/ports"

@@ -78,7 +78,9 @@ stage)
 	ROOT=new
 	[ -d "$W/new/copy_to_sd" ] && ROOT=new/copy_to_sd
 	[ -f "$W/$ROOT/plorpOS/tortos.elf" ] || fail "not a plorpOS zip"
-	VER=$(basename "$ZIP" .zip | sed -n 's/^plorpOS-v\([^-]*\)-.*/\1/p')
+	VER=$(basename "$ZIP" .zip)
+	VER=${VER#plorpOS-v}
+	case $VER in *-rotate-update) VER=${VER%-rotate-update} ;; *) VER=${VER%-*} ;; esac
 	printf '%s\n%s\n' "$ROOT" "$VER" > "$W/ready.tmp" && mv -f "$W/ready.tmp" "$W/ready" && sync
 	state "ready $VER"
 	echo "ota: staged v$VER ($((BYTES / 1048576)) MB, $TOTAL entries)"

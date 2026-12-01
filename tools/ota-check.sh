@@ -85,6 +85,14 @@ $OTA apply "$C" > /dev/null 2>&1
 ok "gkd: copy_to_sd/ installs"         '[ $rc -eq 0 ] && grep -q new-elf "$C/plorpOS/tortos.elf" && grep -q new-updater "$C/.tmp_update/updater"'
 ok "gkd: no system.d/ or copy_to_sd/"  '[ ! -e "$C/system.d" ] && [ ! -e "$C/copy_to_sd" ]'
 
+# --- fork-versioned Flip zip
+mkcard; mkzip plorpOS-v2.0.1-pvaibhav2-miyoominiflip.zip brick
+cp "$T/plorpOS-v2.0.1-pvaibhav2-miyoominiflip.zip" "$C/.ota/"
+stage plorpOS-v2.0.1-pvaibhav2-miyoominiflip.zip "$(sum "$T/plorpOS-v2.0.1-pvaibhav2-miyoominiflip.zip")"; rc=$?
+ok "fork zip keeps full version"       '[ $rc -eq 0 ] && grep -q "^ready 2.0.1-pvaibhav2$" $STATE && [ "$(sed -n 2p "$C/.ota/ready")" = "2.0.1-pvaibhav2" ]'
+$OTA apply "$C" > "$T/out" 2>&1
+ok "  and installs with it"            'grep -q "installed v2.0.1-pvaibhav2 (" "$T/out"'
+
 # --- staging refuses
 mkcard; cp "$T/plorpOS-v1.10-brick.zip" "$C/.ota/"
 OTA_MARGIN_KB=999999999 $OTA stage "$C" "$C/.ota/plorpOS-v1.10-brick.zip" "$(sum "$T/plorpOS-v1.10-brick.zip")" > /dev/null 2>&1; rc=$?
