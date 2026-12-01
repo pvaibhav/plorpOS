@@ -287,7 +287,7 @@ On Favorites the menu is only Sort By.
 | **Scaling** | Miyoo Mini Flip only: how the picture is scaled in Aspect and Stretch. **Soft** (default) uses the hardware scaler; **Crisp** first enlarges by whole steps so every pixel is the same size. Greyed on Integer (which always draws whole pixels) and native PICO-8 |
 | **Governor** | the CPU governor this shelf's games play at - `ondemand`, `performance` or `powersave`. Left/Right steps, A opens the list. Default `ondemand` for the 8- and 16-bit systems, Arcade, Neo Geo and PlayStation, `performance` for the rest. Measured exceptions: PlayStation is `performance` on the RG35XX family and RG SP, Nintendo DS is `ondemand` on the RG DS and Rotate, Arcade is `performance` on the GKD and Flip, and so is Neo Geo on the Flip |
 | **Hotkeys** | the shelf's hotkeys, Button Mapping and [Turbo Assignments](#turbo) |
-| **Palette** | Game Boy / Game Boy Color / NES: the starting palette |
+| **Palette** | Game Boy (shades), Game Boy Color / Game Boy Advance (`Colour Corrected` / `Uncorrected`), NES (FCEUmm palettes) |
 
 Changes save at once. A game with its own value keeps it whatever the default
 does later.
@@ -357,7 +357,7 @@ MENU in a game:
 | **Display Mode** | Stretch, Aspect, Integer... DS: **Layout** and **Display** |
 | **Shader** | the game's shader |
 | **Scaling** | Miyoo Mini Flip: `Soft` or `Crisp` (greyed on Integer) |
-| **Palette** | Game Boy, NES |
+| **Palette** | Game Boy, Game Boy Color / Advance (colour correction), NES |
 | **Disc** | multi-disc games |
 | **Achievements** | the game's list |
 | **Hotkeys** | below |
