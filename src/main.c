@@ -750,6 +750,67 @@ static void game_shader_save(app *a, int sys, const game_entry *g, int i)
 	db_set_str(db_dev(), key, a->shaders.e[i].name);
 }
 
+#if defined(PLATFORM_MIYOO)
+/* The Flip's Scaling (diatom ADR-9001), kept as display and shader are:
+ * scaling.<TAG> is the shelf's default, scaling.<TAG>.<file> a game's own.
+ * Stored by diatom's filter names. A name not in the table, such as an
+ * earlier "nearest", reads as unset. Soft is the default, scaled by the
+ * blitter at no CPU cost. Crisp adds a CPU upscale each frame, which makes
+ * every pixel the same size. */
+static const struct { const char *name, *label; } SCALINGS[] = {
+	{ "sharp", "Crisp" }, { "linear", "Soft" },
+};
+#define SCALING_COUNT   2
+#define SCALING_DEFAULT 1
+
+/* An Integer display mode draws whole pixels whatever Scaling says, so the
+ * row is greyed there. It keeps showing the stored choice, which applies
+ * again when Display leaves Integer. */
+static bool dmode_whole(int m) { return !strncmp(DMODES[m].name, "integer", 7); }
+
+static int scaling_get(const char *key, int fallback)
+{
+	char name[16];
+
+	if (db_get_str(db_dev(), key, name, sizeof name, NULL))
+		for (int k = 0; k < SCALING_COUNT; k++)
+			if (!strcmp(SCALINGS[k].name, name)) return k;
+	return fallback;
+}
+
+static int sys_scaling(app *a, int sys)
+{
+	char key[CFG_STR + 16];
+
+	snprintf(key, sizeof key, "scaling.%s", a->sys.systems[sys].tag);
+	return scaling_get(key, SCALING_DEFAULT);
+}
+
+static void sys_scaling_save(app *a, int sys, int k)
+{
+	char key[CFG_STR + 16];
+
+	snprintf(key, sizeof key, "scaling.%s", a->sys.systems[sys].tag);
+	db_set_str(db_dev(), key, SCALINGS[k].name);
+}
+
+static int game_scaling(app *a, int sys, const game_entry *g)
+{
+	char key[LIB_PATH + 48];
+
+	ovr_key(key, sizeof key, "scaling", a, sys, g);
+	return scaling_get(key, sys_scaling(a, sys));
+}
+
+static void game_scaling_save(app *a, int sys, const game_entry *g, int k)
+{
+	char key[LIB_PATH + 48];
+
+	ovr_key(key, sizeof key, "scaling", a, sys, g);
+	db_set_str(db_dev(), key, SCALINGS[k].name);
+}
+#endif
+
 /* The CPU governor (plorpos-6u0z): the game's own, else the shelf's
  * governor.<TAG>, else gov_builtin. An unknown name in a row counts as none. */
 static cpu_gov sys_gov(app *a, int sys)
@@ -8698,6 +8759,10 @@ static void menu_ui(app *a, screen_id screen, int sys, sys_ui *u_,
 		u.engine     = engine_label(a, sys);
 		u.shader     = a->shaders.e[a->view[sys].shader].name;
 		u.shader_live = a->shaders.count > 1 && !(is_pico8(sc) && a->view[sys].native);
+#if defined(PLATFORM_MIYOO)
+		u.scaling_live = !(is_pico8(sc) && a->view[sys].native) && !dmode_whole(a->view[sys].dmode);
+		u.scaling      = u.muse || u.fav || u.ports ? NULL : SCALINGS[sys_scaling(a, sys)].label;
+#endif
 		u.governor   = u.muse || u.fav ? NULL : GOV_NAME[sys_gov(a, sys)];
 		u.muse_books = u.muse && muse_books_shown();
 		u.muse_list = u.muse && muse_tab() == MT_ARTISTS && muse_artist_filter() < 0;
@@ -8916,6 +8981,7 @@ static const struct { const char *kind[3]; char sep; bool lib; } OVR_KINDS[SR_RO
 	[SR_CORE]    = { { "engine" }, '/', false },
 	[SR_DISPLAY] = { { "display", "dsfill", "dsswap" }, '.', false },
 	[SR_SHADER]  = { { "shader" }, '.', false },
+	[SR_SCALING] = { { "scaling" }, '.', false },
 	[SR_GOVERNOR] = { { "governor" }, '.', false },
 	[SR_HOTKEYS] = { { "ghotkey", "gbtnmap" }, '/', true },
 	[SR_PALETTE] = { { "palette" }, '.', true },
@@ -10965,7 +11031,7 @@ static void game_rename(app *a, int owner, const game_entry *g, const char *name
 typedef struct {
 	app *a; int owner; const game_entry *g;
 	/* Each value's index into its own list, -1 for Shelf Default. */
-	int core, dmode, fill, shader, gov, pal;
+	int core, dmode, fill, shader, scaling, gov, pal;
 	bool hotkeys, turbo, pal_shown;
 	go_row ids[GO_ROWS];
 } go_ctx;
@@ -10997,6 +11063,12 @@ static void go_refresh(go_ctx *c)
 	c->fill = v >= 0 ? game_fill(a, c->owner, g) : -1;
 	ovr_key(key, sizeof key, "shader", a, c->owner, g);
 	c->shader = db_has(db_dev(), key) ? game_shader(a, c->owner, g) : -1;
+#if defined(PLATFORM_MIYOO)
+	ovr_key(key, sizeof key, "scaling", a, c->owner, g);
+	c->scaling = db_has(db_dev(), key) ? scaling_get(key, -1) : -1;
+#else
+	c->scaling = -1;
+#endif
 	c->gov = game_gov_own(a, c->owner, g);
 	c->pal = palette_of(a, c->owner, g);
 	c->pal_shown = c->pal >= 0;
@@ -11025,6 +11097,10 @@ static int go_build(void *ctx, menu_row *rows, int max, const char **heading)
 	u.fill = c->fill >= 0 ? FILL_LABEL[c->fill] : NULL;
 	u.shaders = a->shaders.count > 1;
 	u.shader = c->shader >= 0 ? a->shaders.e[c->shader].name : NULL;
+#if defined(PLATFORM_MIYOO)
+	u.scaling_shown = true;
+	u.scaling = c->scaling >= 0 ? SCALINGS[c->scaling].label : NULL;
+#endif
 	u.governors = true;
 	u.governor = c->gov >= 0 ? GOV_NAME[c->gov] : NULL;
 	/* Not played in diatom (Ports, Splore, native PICO-8): the governor is all there is. */
@@ -11096,6 +11172,14 @@ static menu_result go_key(app *a, void *ctx, in_button key, int sel)
 		if (v >= 0) game_shader_save(a, c->owner, g, v);
 		else { ovr_key(key_, sizeof key_, "shader", a, c->owner, g); db_del(db_dev(), key_); }
 		break;
+#if defined(PLATFORM_MIYOO)
+	case GO_SCALING:
+		for (n = 0; n < SCALING_COUNT; n++) opts[n] = n;
+		v = go_step(opts, n, c->scaling, d);
+		if (v >= 0) game_scaling_save(a, c->owner, g, v);
+		else { ovr_key(key_, sizeof key_, "scaling", a, c->owner, g); db_del(db_dev(), key_); }
+		break;
+#endif
 	case GO_GOVERNOR:
 		for (n = 0; n < GOV_COUNT; n++) opts[n] = n;
 		v = go_step(opts, n, c->gov, d);
@@ -12058,6 +12142,9 @@ static int menu_shelf_width(app *a)
 			if (mw > w) w = mw;
 			for (j = 0; j < dn; j++) {
 				int m = ids[j] == SD_DISPLAY ? DMODE_COUNT : ids[j] == SD_SHADER ? a->shaders.count
+#if defined(PLATFORM_MIYOO)
+				      : ids[j] == SD_SCALING ? SCALING_COUNT
+#endif
 				      : ids[j] == SD_GOVERNOR ? GOV_COUNT
 				      : ids[j] == SD_PALETTE ? GBPAL_COUNT : ids[j] == SD_FILL ? 3
 				      : ids[j] == SD_CORE ? (c >= 0 ? alt_n(c) : is_pico8(&a->sys.systems[i]) ? 2 : 0) : 0;
@@ -12066,6 +12153,9 @@ static int menu_shelf_width(app *a)
 				for (k = 0; d[j].live && k < m; k++) {
 					d[j].value = ids[j] == SD_DISPLAY ? DMODES[k].label
 					           : ids[j] == SD_SHADER ? a->shaders.e[k].name
+#if defined(PLATFORM_MIYOO)
+					           : ids[j] == SD_SCALING ? SCALINGS[k].label
+#endif
 					           : ids[j] == SD_GOVERNOR ? GOV_NAME[k]
 					           : ids[j] == SD_PALETTE ? gbpal_label(k)
 					           : ids[j] == SD_FILL ? FILL_LABEL[k]
@@ -15593,6 +15683,17 @@ static menu_result sd_key(app *a, void *ctx, in_button key, int sel)
 #endif
 		}
 		break;
+#if defined(PLATFORM_MIYOO)
+	case SD_SCALING:
+		/* Scaling: left and right step it, A steps forward, saved at once.
+		 * Not for native PICO-8 or Integer display. */
+		if (!dmode_whole(v->dmode) && !(is_pico8(sc) && v->native)) {
+			int k = sys_scaling(a, sys) + (d ? d : 1);
+
+			sys_scaling_save(a, sys, (k + SCALING_COUNT) % SCALING_COUNT);
+		}
+		break;
+#endif
 	case SD_GOVERNOR: {
 		/* Left and right step, A opens the list - as Shader. */
 		int g = sys_gov(a, sys);
@@ -16641,7 +16742,7 @@ static void game_switch(app *a)
 /* What the in-game menu changed in this session but did not keep, with Save
  * Per-Game Overrides off (plorpos-bn9.4): -1 = nothing, the saved one shows.
  * Emptied at every launch. The display mode needs no slot: diatom says it. */
-static struct { int fill, shader, pal; } g_sess = { -1, -1, -1 };
+static struct { int fill, shader, scaling, pal; } g_sess = { -1, -1, -1, -1 };
 
 /* Change the mode, keep it, tell the running game, and take back the rect so
  * the backdrop behind the menu redraws where the game is about to be. */
@@ -16690,6 +16791,21 @@ static void gm_fill_step(app *a, int d)
 	plat_resident_sync_rect(150);
 }
 
+#if defined(PLATFORM_MIYOO)
+/* Scaling for this game alone, sent to it at once, as Display is. */
+static void gm_scaling_step(app *a, int d)
+{
+	int sys, k;
+	const game_entry *g = playing(a, &sys);
+
+	k = ((g_sess.scaling >= 0 ? g_sess.scaling : game_scaling(a, sys, g)) + d + SCALING_COUNT) % SCALING_COUNT;
+	if (plat_save_overrides()) game_scaling_save(a, sys, g, k);
+	else g_sess.scaling = k;
+	plat_resident_line("SETDISPLAY\tfilter=%s", SCALINGS[k].name);
+	plat_resident_sync_rect(150);
+}
+#endif
+
 /* What the in-game menu needs from the app, handed to gm_rows to become rows.
  * Same split as everywhere else - see ADR-0001. */
 static int gm_build(app *a, menu_row *out, gm_bufs *b)
@@ -16708,6 +16824,13 @@ static int gm_build(app *a, menu_row *out, gm_bufs *b)
 		u.fill   = ds_fill_shown(a->sys.systems[sys].tag)
 		           ? FILL_LABEL[g_sess.fill >= 0 ? g_sess.fill : game_fill(a, sys, g)] : NULL;
 		u.shader = a->shaders.e[g_sess.shader >= 0 ? g_sess.shader : game_shader(a, sys, g)].name;
+#if defined(PLATFORM_MIYOO)
+		u.scaling_live = !dmode_whole(gm_dmode_now(a));
+		u.scaling = SCALINGS[g_sess.scaling >= 0 ? g_sess.scaling : game_scaling(a, sys, g)].label;
+#else
+		u.scaling = NULL;
+		u.scaling_live = false;
+#endif
 	}
 	u.shaders = a->shaders.count > 1;
 	{
@@ -23413,6 +23536,14 @@ static int gm_width(app *a)
 		mw = gm_measure(rows);
 		if (mw > w) w = mw;
 	}
+#if defined(PLATFORM_MIYOO)
+	for (k = 0; k < SCALING_COUNT && rows[GM_SCALING].value; k++) {
+		int mw;
+		rows[GM_SCALING].value = SCALINGS[k].label;
+		mw = gm_measure(rows);
+		if (mw > w) w = mw;
+	}
+#endif
 	for (k = 0; k < GBPAL_COUNT && rows[GM_PALETTE].live; k++) {
 		int mw;
 		rows[GM_PALETTE].value = gbpal_label(k);
@@ -24083,6 +24214,13 @@ static menu_result gm_key(app *a, void *ctx, in_button key, int sel)
 		sh_ctx sc = sh_game(a, c);
 
 		sh_key(a, &sc, IN_ACCEPT, (sh_cur(a, &sc) + 1) % a->shaders.count);
+		return MENU_STAY;
+	}
+	/* Scaling: to the running game at once, as Display is, so it is judged
+	 * against the game it is for. */
+	if (sel == GM_SCALING && (key == IN_LEFT || key == IN_RIGHT || key == IN_ACCEPT)) {
+		if (dmode_whole(gm_dmode_now(a))) return MENU_STAY;
+		gm_scaling_step(a, key == IN_LEFT ? -1 : 1);
 		return MENU_STAY;
 	}
 #endif
@@ -25494,7 +25632,7 @@ static void launch_one(app *a)
 	unsigned t_in = plat_now_ms(), t_prep, t_ready, t_a, t_b, t_c, t_d;
 
 	if (v->list.count == 0) return;
-	g_sess.fill = g_sess.shader = g_sess.pal = -1;   /* a new session (plorpos-bn9.4) */
+	g_sess.fill = g_sess.shader = g_sess.scaling = g_sess.pal = -1;   /* a new session (plorpos-bn9.4) */
 
 	snprintf(core, sizeof core, "%s/cores/%s_libretro.so", P_ROOT, shelf_core(a, o, v->list.items[v->cursor].file));
 	snprintf(elf, sizeof elf, "%s/diatom", P_ROOT);
@@ -25721,6 +25859,10 @@ static void launch_one(app *a)
 			.mode   = DMODES[game_dmode(a, o, &v->list.items[v->cursor])].name,
 			.fill   = is_nds_tag(a->sys.systems[o].tag)
 			          ? FILL_NAME[game_fill(a, o, &v->list.items[v->cursor])] : NULL,
+#if defined(PLATFORM_MIYOO)
+			/* On RUN, as the mode, so the first frame is scaled as chosen. */
+			.filter = SCALINGS[game_scaling(a, o, &v->list.items[v->cursor])].name,
+#endif
 		};
 		if (plat_resident_send(&g)) {
 			int r;

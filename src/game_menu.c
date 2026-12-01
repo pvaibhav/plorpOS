@@ -117,6 +117,7 @@ int go_rows(const go_ui *u, menu_row *out, go_row *ids)
 	if (u->nds) for (int i = 1; i < n; i++) out[i].live = false;
 #endif
 	if (u->shaders) { ids[n] = GO_SHADER; out[n++] = (menu_row){ SHADER_LABEL, u->shader ? SHADER_VALUE(u->shader) : GO_DEFAULT, true }; }
+	if (u->scaling_shown) { ids[n] = GO_SCALING; out[n++] = (menu_row){ "Scaling", V(u->scaling), true }; }
 	if (u->governors) { ids[n] = GO_GOVERNOR; out[n++] = (menu_row){ "Governor", V(u->governor), true }; }
 	/* Turbo Assignments is a row inside Hotkeys (plorpos-5tm.26). */
 	ids[n] = GO_HOTKEYS; out[n++] = (menu_row){ "Hotkeys", u->hotkeys || u->turbo ? "custom" : GO_DEFAULT, true };
@@ -129,7 +130,7 @@ int go_rows(const go_ui *u, menu_row *out, go_row *ids)
 int gm_rows(const gm_ui *u, menu_row *out, gm_bufs *b)
 {
 	static const char *label[GM_ROWS] = {
-		"Continue", "Save", "Load", "Display Mode", "Display", SHADER_LABEL, "Palette", "Disc",
+		"Continue", "Save", "Load", "Display Mode", "Display", SHADER_LABEL, "Scaling", "Palette", "Disc",
 		"Achievements", "Hotkeys", "Stylus Stick", "Reset", "Save and Quit"
 	};
 	int i;
@@ -152,6 +153,9 @@ int gm_rows(const gm_ui *u, menu_row *out, gm_bufs *b)
 	 * over, as Cheevos is with no set. */
 	out[GM_SHADER].value = SHADER_VALUE(u->shaders ? u->shader : "None");
 	out[GM_SHADER].live  = u->shaders;
+	/* Under the scanline filter: how the picture is scaled to the panel. */
+	out[GM_SCALING].value = u->scaling;
+	out[GM_SCALING].live  = u->scaling != NULL && u->scaling_live;
 	/* Under Shader, the same question again, and only a Game Boy game has
 	 * one - anything else says None and is passed over. */
 	out[GM_PALETTE].value = u->palette ? u->palette : "None";
@@ -185,6 +189,9 @@ int gm_compact(menu_row *rows, int n, int *ids)
 
 	for (i = 0; i < n; i++) {
 		if ((i == GM_DISPLAY || i == GM_FILL || i == GM_SHADER || i == GM_PALETTE || i == GM_DISC || i == GM_STYLUS) && !rows[i].live)
+			continue;
+		/* Scaling stays, greyed, when it is only switched off (Integer). */
+		if (i == GM_SCALING && !rows[i].value)
 			continue;
 		rows[k] = rows[i];
 		ids[k++] = i;

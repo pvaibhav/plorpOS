@@ -284,6 +284,7 @@ On Favorites the menu is only Sort By.
 | **Core** | a choice on Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS (and some systems on some devices); PICO-8: fake-08 or native. Elsewhere it names the core |
 | **Display Mode** | `Stretch`, `Aspect`, `Integer` (and `Integer Overscale` on square screens). Nintendo DS: **Layout** and **Display** |
 | **Shader** | Left/Right steps, A opens the list. Greyed on native PICO-8 |
+| **Scaling** | Miyoo Mini Flip only: how the picture is scaled in Aspect and Stretch. **Soft** (default) uses the hardware scaler; **Crisp** first enlarges by whole steps so every pixel is the same size. Greyed on Integer (which always draws whole pixels) and native PICO-8 |
 | **Governor** | the CPU governor this shelf's games play at - `ondemand`, `performance` or `powersave`. Left/Right steps, A opens the list. Default `ondemand` for the 8- and 16-bit systems, Arcade, Neo Geo and PlayStation, `performance` for the rest. Measured exceptions: PlayStation is `performance` on the RG35XX family and RG SP, Nintendo DS is `ondemand` on the RG DS and Rotate, Arcade is `performance` on the GKD and Flip, and so is Neo Geo on the Flip |
 | **Hotkeys** | the shelf's hotkeys, Button Mapping and [Turbo Assignments](#turbo) |
 | **Palette** | Game Boy / Game Boy Color: the starting palette |
@@ -305,7 +306,7 @@ X on a game:
 | **Delete Game** | asked first. Removes the file; saves stay. On Ports, PortMaster's uninstall, saves included |
 
 **Game Overrides** lists Core, Display Mode (Layout and Display on the DS),
-Shader, Governor, Hotkeys and Palette.
+Shader, Scaling (Miyoo Mini Flip), Governor, Hotkeys and Palette.
 
 - Each reads **Shelf Default** until the game has its own. Left/Right/A cycle;
   picking Shelf Default drops the game's own.
@@ -355,6 +356,7 @@ MENU in a game:
 | **Save**, **Load** | save state slots |
 | **Display Mode** | Stretch, Aspect, Integer... DS: **Layout** and **Display** |
 | **Shader** | the game's shader |
+| **Scaling** | Miyoo Mini Flip: `Soft` or `Crisp` (greyed on Integer) |
 | **Palette** | Game Boy |
 | **Disc** | multi-disc games |
 | **Achievements** | the game's list |
